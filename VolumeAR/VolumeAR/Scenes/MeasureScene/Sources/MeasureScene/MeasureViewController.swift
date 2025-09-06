@@ -18,6 +18,7 @@ public final class MeasureViewController: UIViewController {
     private let pointButton = UIButton(type: .system)
     private let joystickView = JoystickView()
     private let modeLabel = UILabel() // TODO: 크기 키우기
+    private let apiToggle = UISegmentedControl(items: ["hitTest", "raycast"])
     private let surfaceManager: SurfaceManagable
     private var surfaceTrackerCancellables = Set<AnyCancellable>()
     private var previewNode = PreviewSphereNode()
@@ -78,6 +79,14 @@ public final class MeasureViewController: UIViewController {
             reticleView.updateColor(.systemGreen)
             pointButton.isEnabled = true
         }
+    }
+    
+    @objc private func apiToggleChanged(_ sender: UISegmentedControl) {
+        guard let surfaceManager = self.surfaceManager as? SurfaceManager else {
+            return
+        }
+        
+        surfaceManager.detectionMethod = sender.selectedSegmentIndex == 0 ? .hitTest : .raycast
     }
 }
 
@@ -173,10 +182,12 @@ extension MeasureViewController {
         setupJoystickView()
         setupModeLabel()
         setupLevelBubble()
+        setupApiToggle()
         
         view.bringSubviewToFront(reticleView)
         view.bringSubviewToFront(pointButton)
         view.bringSubviewToFront(joystickView)
+        view.bringSubviewToFront(apiToggle)
     }
     
     func setupReticleView() {
@@ -234,6 +245,19 @@ extension MeasureViewController {
             levelBubble.heightAnchor.constraint(equalToConstant: 120),
             levelBubble.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             levelBubble.centerYAnchor.constraint(equalTo: view.centerYAnchor)
+        ])
+    }
+    
+    private func setupApiToggle() {
+        apiToggle.selectedSegmentIndex = 1
+        apiToggle.backgroundColor = .white.withAlphaComponent(0.5)
+        apiToggle.translatesAutoresizingMaskIntoConstraints = false
+        apiToggle.addTarget(self, action: #selector(apiToggleChanged(_:)), for: .valueChanged)
+        
+        view.addSubview(apiToggle)
+        NSLayoutConstraint.activate([
+            apiToggle.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
+            apiToggle.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 10)
         ])
     }
 }

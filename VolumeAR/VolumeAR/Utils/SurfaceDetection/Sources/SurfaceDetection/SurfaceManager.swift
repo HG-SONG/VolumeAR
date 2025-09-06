@@ -11,11 +11,18 @@ import VolumeEntities
 import Protocols
 import UIKit
 
+public enum DetectionMethod {
+    case hitTest, raycast
+}
+
 @MainActor
 public final class SurfaceManager: NSObject, SurfaceManagable {
+    private let hitTestProvider: HitTestProvidable
     private let frameProvider: FrameProvidable
     private let cameraTransformSubject = PassthroughSubject<simd_float4x4, Never>()
     private let hitTestTransformSubject = CurrentValueSubject<simd_float4x4?, Never>(nil)
+    
+    public var detectionMethod: DetectionMethod = .raycast
     
     public let modePublisher = CurrentValueSubject<Mode, Never>(.searching)
     public var cameraTransformPublisher: AnyPublisher<simd_float4x4, Never> {
@@ -25,13 +32,46 @@ public final class SurfaceManager: NSObject, SurfaceManagable {
         hitTestTransformSubject.eraseToAnyPublisher()
     }
 
-    public init(frameProvider: FrameProvidable = ARSessionFrameProvider()) {
+    public init(
+        hitTestProvider: HitTestProvidable = ARSCNViewHitTestProvider(),
+        frameProvider: FrameProvidable = ARSessionFrameProvider()
+    ) {
+        self.hitTestProvider = hitTestProvider
         self.frameProvider = frameProvider
         super.init()
     }
 
-    @MainActor
-    private func determineModeAndHitTest(with cameraView: ARSCNView) -> (mode: Mode, hitTransform: simd_float4x4?) {
+    private func determineModeWithHitTest(with cameraView: ARSCNView) async -> (mode: Mode, hitTransform: simd_float4x4?) {
+        let center = CGPoint(x: cameraView.bounds.midX, y: cameraView.bounds.midY)
+        let rawResults = await hitTestProvider.hitTest(at: center, in: cameraView)
+        let cameraPos: SIMD3<Float>
+        if let pov = cameraView.pointOfView {
+            let cam4 = pov.simdTransform.columns.3
+            cameraPos = SIMD3<Float>(cam4.x, cam4.y, cam4.z)
+        } else {
+            cameraPos = SIMD3<Float>(0, 0, 0)
+        }
+
+        let filtered = rawResults.filter { result in
+            let res4 = result.worldTransform.columns.3
+            let resPos = SIMD3<Float>(res4.x, res4.y, res4.z)
+            let distance = simd_length(resPos - cameraPos)
+            return distance >= 0.1 && distance <= 3.0
+        }
+
+        let preferred = filtered.min { lhs, rhs in
+            let lhsPos = SIMD3<Float>(lhs.worldTransform.columns.3.x, lhs.worldTransform.columns.3.y, lhs.worldTransform.columns.3.z)
+            let rhsPos = SIMD3<Float>(rhs.worldTransform.columns.3.x, rhs.worldTransform.columns.3.y, rhs.worldTransform.columns.3.z)
+            return simd_length(lhsPos - cameraPos) < simd_length(rhsPos - cameraPos)
+        }
+        
+        let mode: Mode = preferred != nil ? .idle : .searching
+        let hitTransform = preferred?.worldTransform
+
+        return (mode, hitTransform)
+    }
+    
+    private func determineModeWithRaycast(with cameraView: ARSCNView) -> (mode: Mode, hitTransform: simd_float4x4?) {
         let center = CGPoint(x: cameraView.bounds.midX, y: cameraView.bounds.midY)
         
         guard let query = cameraView.raycastQuery(from: center, allowing: .existingPlaneGeometry, alignment: .any) else {
@@ -55,7 +95,6 @@ public final class SurfaceManager: NSObject, SurfaceManagable {
             return distance >= 0.1 && distance <= 3.0
         }
 
-        // Raycast results are already sorted by distance, so we can just take the first one.
         let preferred = filtered.first
 
         let mode: Mode = preferred != nil ? .idle : .searching
@@ -63,7 +102,6 @@ public final class SurfaceManager: NSObject, SurfaceManagable {
 
         return (mode, hitTransform)
     }
-
 
     private func publishMode(_ mode: Mode) {
         self.modePublisher.send(mode)
@@ -73,17 +111,24 @@ public final class SurfaceManager: NSObject, SurfaceManagable {
         self.hitTestTransformSubject.send(transform)
     }
     
-
     nonisolated public func renderer(_ renderer: SCNSceneRenderer, updateAtTime time: TimeInterval) {
         guard let cameraView = renderer as? ARSCNView else { return }
 
         Task { @MainActor in
-            let (mode, hitTransform) = determineModeAndHitTest(with: cameraView)
-            publishMode(mode)
-            publishHitTransform(hitTransform)
+            let result: (mode: Mode, hitTransform: simd_float4x4?)
+            
+            switch self.detectionMethod {
+            case .hitTest:
+                result = await self.determineModeWithHitTest(with: cameraView)
+            case .raycast:
+                result = self.determineModeWithRaycast(with: cameraView)
+            }
+            
+            self.publishMode(result.mode)
+            self.publishHitTransform(result.hitTransform)
         
-            if let transform = frameProvider.currentCameraTransform(from: cameraView.session) {
-                cameraTransformSubject.send(transform)
+            if let transform = self.frameProvider.currentCameraTransform(from: cameraView.session) {
+                self.cameraTransformSubject.send(transform)
             }
         }
     }
