@@ -13,7 +13,6 @@ import UIKit
 
 @MainActor
 public final class SurfaceManager: NSObject, SurfaceManagable {
-    private let hitTestProvider: HitTestProvidable
     private let frameProvider: FrameProvidable
     private let cameraTransformSubject = PassthroughSubject<simd_float4x4, Never>()
     private let hitTestTransformSubject = CurrentValueSubject<simd_float4x4?, Never>(nil)
@@ -26,19 +25,21 @@ public final class SurfaceManager: NSObject, SurfaceManagable {
         hitTestTransformSubject.eraseToAnyPublisher()
     }
 
-    public init(
-        hitTestProvider: HitTestProvidable = ARSCNViewHitTestProvider(),
-        frameProvider: FrameProvidable = ARSessionFrameProvider()
-    ) {
-        self.hitTestProvider = hitTestProvider
+    public init(frameProvider: FrameProvidable = ARSessionFrameProvider()) {
         self.frameProvider = frameProvider
         super.init()
     }
 
     @MainActor
-    private func determineModeAndHitTest(with cameraView: ARSCNView) async -> (mode: Mode, hitTransform: simd_float4x4?) {
+    private func determineModeAndHitTest(with cameraView: ARSCNView) -> (mode: Mode, hitTransform: simd_float4x4?) {
         let center = CGPoint(x: cameraView.bounds.midX, y: cameraView.bounds.midY)
-        let rawResults = await hitTestProvider.hitTest(at: center, in: cameraView)
+        
+        guard let query = cameraView.raycastQuery(from: center, allowing: .existingPlaneGeometry, alignment: .any) else {
+            return (.searching, nil)
+        }
+        
+        let rawResults = cameraView.session.raycast(query)
+        
         let cameraPos: SIMD3<Float>
         if let pov = cameraView.pointOfView {
             let cam4 = pov.simdTransform.columns.3
@@ -51,26 +52,12 @@ public final class SurfaceManager: NSObject, SurfaceManagable {
             let res4 = result.worldTransform.columns.3
             let resPos = SIMD3<Float>(res4.x, res4.y, res4.z)
             let distance = simd_length(resPos - cameraPos)
-            print("Distance from camera:", distance)
             return distance >= 0.1 && distance <= 3.0
         }
 
-        let preferred = filtered.min { lhs, rhs in
-            let lhsPos = SIMD3<Float>(
-                lhs.worldTransform.columns.3.x,
-                lhs.worldTransform.columns.3.y,
-                lhs.worldTransform.columns.3.z
-            )
-            let rhsPos = SIMD3<Float>(
-                rhs.worldTransform.columns.3.x,
-                rhs.worldTransform.columns.3.y,
-                rhs.worldTransform.columns.3.z
-            )
-            
-            return simd_length(lhsPos - cameraPos) < simd_length(rhsPos - cameraPos)
-        }
+        // Raycast results are already sorted by distance, so we can just take the first one.
+        let preferred = filtered.first
 
-        
         let mode: Mode = preferred != nil ? .idle : .searching
         let hitTransform = preferred?.worldTransform
 
@@ -91,7 +78,7 @@ public final class SurfaceManager: NSObject, SurfaceManagable {
         guard let cameraView = renderer as? ARSCNView else { return }
 
         Task { @MainActor in
-            let (mode, hitTransform) = await determineModeAndHitTest(with: cameraView)
+            let (mode, hitTransform) = determineModeAndHitTest(with: cameraView)
             publishMode(mode)
             publishHitTransform(hitTransform)
         
@@ -101,4 +88,3 @@ public final class SurfaceManager: NSObject, SurfaceManagable {
         }
     }
 }
-
