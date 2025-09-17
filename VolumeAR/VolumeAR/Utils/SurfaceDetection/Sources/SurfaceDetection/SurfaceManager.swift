@@ -10,6 +10,7 @@ import Combine
 import VolumeEntities
 import Protocols
 import UIKit
+import Logging
 
 public enum DetectionMethod {
     case hitTest, raycast
@@ -19,6 +20,7 @@ public enum DetectionMethod {
 public final class SurfaceManager: NSObject, SurfaceManagable {
     private let hitTestProvider: HitTestProvidable
     private let frameProvider: FrameProvidable
+    private let logger = ARLogger()
     private let cameraTransformSubject = PassthroughSubject<simd_float4x4, Never>()
     private let hitTestTransformSubject = CurrentValueSubject<simd_float4x4?, Never>(nil)
     
@@ -32,13 +34,14 @@ public final class SurfaceManager: NSObject, SurfaceManagable {
         hitTestTransformSubject.eraseToAnyPublisher()
     }
 
-    public init(
-        hitTestProvider: HitTestProvidable = ARSCNViewHitTestProvider(),
-        frameProvider: FrameProvidable = ARSessionFrameProvider()
-    ) {
-        self.hitTestProvider = hitTestProvider
-        self.frameProvider = frameProvider
+    public override init() {
+        self.hitTestProvider = ARSCNViewHitTestProvider()
+        self.frameProvider = ARSessionFrameProvider()
         super.init()
+    }
+    
+    deinit {
+        logger.saveLogFile()
     }
 
     private func determineModeWithHitTest(with cameraView: ARSCNView) async -> (mode: Mode, hitTransform: simd_float4x4?) {
@@ -115,17 +118,26 @@ public final class SurfaceManager: NSObject, SurfaceManagable {
         guard let cameraView = renderer as? ARSCNView else { return }
 
         Task { @MainActor in
-            let result: (mode: Mode, hitTransform: simd_float4x4?)
+            // Always run both methods for logging
+            let hitTestResult = await self.determineModeWithHitTest(with: cameraView)
+            let raycastResult = self.determineModeWithRaycast(with: cameraView)
+            
+            // Log the results
+            self.logger.log(method: "A", isSuccess: hitTestResult.mode == .idle, transform: hitTestResult.hitTransform)
+            self.logger.log(method: "B", isSuccess: raycastResult.mode == .idle, transform: raycastResult.transform)
+
+            // Determine which result to publish to the UI based on the toggle
+            let resultToPublish: (mode: Mode, hitTransform: simd_float4x4?)
             
             switch self.detectionMethod {
             case .hitTest:
-                result = await self.determineModeWithHitTest(with: cameraView)
+                resultToPublish = hitTestResult
             case .raycast:
-                result = self.determineModeWithRaycast(with: cameraView)
+                resultToPublish = raycastResult
             }
             
-            self.publishMode(result.mode)
-            self.publishHitTransform(result.hitTransform)
+            self.publishMode(resultToPublish.mode)
+            self.publishHitTransform(resultToPublish.hitTransform)
         
             if let transform = self.frameProvider.currentCameraTransform(from: cameraView.session) {
                 self.cameraTransformSubject.send(transform)

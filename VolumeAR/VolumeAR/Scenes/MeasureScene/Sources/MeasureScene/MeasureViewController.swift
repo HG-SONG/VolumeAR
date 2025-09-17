@@ -11,6 +11,8 @@ import Combine
 import VolumeUI
 import VolumeEntities
 import Protocols
+import Logging
+import SurfaceDetection
 
 public final class MeasureViewController: UIViewController {
     private let cameraView = ARSCNView()
@@ -18,8 +20,8 @@ public final class MeasureViewController: UIViewController {
     private let pointButton = UIButton(type: .system)
     private let joystickView = JoystickView()
     private let modeLabel = UILabel() // TODO: 크기 키우기
-    private let apiToggle = UISegmentedControl(items: ["hitTest", "raycast"])
-    private let surfaceManager: SurfaceManagable
+    private let apiToggle = UISegmentedControl(items: ["A", "B"])
+    private let surfaceManager = SurfaceManager()
     private var surfaceTrackerCancellables = Set<AnyCancellable>()
     private var previewNode = PreviewSphereNode()
     
@@ -34,10 +36,10 @@ public final class MeasureViewController: UIViewController {
     private var levelingCancellable: AnyCancellable?
     private let hapticManager: HapticManagable
     
-    public init(surfaceManager: SurfaceManagable, levelingManager: LevelingManagable, hapticManager: HapticManagable) {
-        self.surfaceManager = surfaceManager
-        self.levelingManager = levelingManager
-        self.hapticManager = hapticManager
+    public init() {
+        // TODO: 의존성 주입
+        self.levelingManager = LevelingManager()
+        self.hapticManager = HapticManager()
         super.init(nibName: nil, bundle: nil)
     }
     
@@ -82,10 +84,6 @@ public final class MeasureViewController: UIViewController {
     }
     
     @objc private func apiToggleChanged(_ sender: UISegmentedControl) {
-        guard let surfaceManager = self.surfaceManager as? SurfaceManager else {
-            return
-        }
-        
         surfaceManager.detectionMethod = sender.selectedSegmentIndex == 0 ? .hitTest : .raycast
     }
 }
